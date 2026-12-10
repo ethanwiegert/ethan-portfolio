@@ -170,10 +170,10 @@ export function useMowerControls(enabled: boolean) {
   const handleOrientation = useCallback((event: DeviceOrientationEvent) => {
     if (event.beta === null || event.gamma === null) return;
 
-    // Capture natural holding angle on first event
+    // Capture natural holding angle on first event (or after Re-center)
     if (!gyroBaseline.current) {
       gyroBaseline.current = {
-        beta: Math.max(10, Math.min(70, event.beta)),
+        beta: event.beta,
         gamma: event.gamma,
       };
     }
