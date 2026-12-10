@@ -102,11 +102,22 @@ export function LawnCanvas({
       120,
     );
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      powerPreference: "high-performance",
-      alpha: false,
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        powerPreference: "high-performance",
+        alpha: false,
+      });
+    } catch {
+      // Fallback cleanly to the portfolio/agent screen if WebGL is unavailable
+      callbacksRef.current.onCleared({
+        progress: 1,
+        elapsedSeconds: 0,
+        bladesCut: 0,
+      });
+      return;
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.shadowMap.enabled = true;
