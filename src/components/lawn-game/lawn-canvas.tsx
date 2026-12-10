@@ -234,6 +234,9 @@ export function LawnCanvas({
     let ringPulse = 0;
 
     function resetSimulation() {
+      camera.position.copy(baseCamPos);
+      camera.lookAt(baseLookAt);
+      camera.updateMatrixWorld();
       grassField.reset();
       grassField.updateVisibleMask(camera);
       mowerPos.set(0, 0, visibleMaxZ * 0.65);
