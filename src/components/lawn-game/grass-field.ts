@@ -7,9 +7,9 @@ import {
   LAWN_WIDTH,
 } from "./types";
 
-const MASK_SIZE = 128;
-const BLADE_COUNT = 42000;
-const FLOWER_COUNT = 360;
+const MASK_SIZE = 160;
+const BLADE_COUNT = 68000;
+const FLOWER_COUNT = 540;
 
 export interface MowHitResult {
   newlyCutPixels: number;
@@ -18,6 +18,7 @@ export interface MowHitResult {
 
 export interface GrassFieldSystem {
   group: THREE.Group;
+  updateVisibleMask: (camera: THREE.PerspectiveCamera) => void;
   mowAt: (
     worldX: number,
     worldZ: number,
@@ -43,19 +44,14 @@ export interface GrassFieldSystem {
  */
 function createGrassBladeGeometry(): THREE.BufferGeometry {
   const geom = new THREE.BufferGeometry();
-  // 3 stacked quads tapering to a tip triangle (7 vertices)
   const positions = new Float32Array([
-    // Row 0 (base)
-    -0.042, 0.0, 0.0,
-     0.042, 0.0, 0.0,
-    // Row 1 (lower-mid)
-    -0.034, 0.34, 0.025,
-     0.034, 0.34, 0.025,
-    // Row 2 (upper-mid)
-    -0.020, 0.68, 0.08,
-     0.020, 0.68, 0.08,
-    // Row 3 (tip)
-     0.0, 1.0, 0.16,
+    -0.048, 0.0, 0.0,
+     0.048, 0.0, 0.0,
+    -0.038, 0.34, 0.028,
+     0.038, 0.34, 0.028,
+    -0.022, 0.68, 0.088,
+     0.022, 0.68, 0.088,
+     0.0, 1.0, 0.175,
   ]);
 
   const uvs = new Float32Array([
@@ -102,7 +98,6 @@ const GRASS_VERTEX_SHADER = /* glsl */ `
   varying float vShade;
 
   void main() {
-    // Compute normalized UV in lawn coordinates [0..1]
     vec2 lawnUV = (aOffset.xz + uLawnSize * 0.5) / uLawnSize;
     vec4 mask = texture2D(uMowMask, clamp(lawnUV, 0.0, 1.0));
     float cut = mask.r;
@@ -113,18 +108,15 @@ const GRASS_VERTEX_SHADER = /* glsl */ `
     vStripe = stripe;
     vTint = aTint;
 
-    // Height shrinks smoothly from lush tall grass to crisp manicured turf
-    float tallH = 0.58 + aScale * 0.36;
-    float shortH = 0.095 + aScale * 0.035;
+    float tallH = 0.62 + aScale * 0.38;
+    float shortH = 0.10 + aScale * 0.038;
     float bladeH = mix(tallH, shortH, cut);
 
     vec3 localPos = position;
-    localPos.x *= (0.85 + aScale * 0.35);
+    localPos.x *= (0.88 + aScale * 0.36);
     localPos.y *= bladeH;
-    // Less droop when freshly mowed
     localPos.z *= mix(1.0 + aLean * 0.6, 0.25, cut);
 
-    // Rotate blade around Y
     float c = cos(aAngle);
     float s = sin(aAngle);
     vec3 rotPos = vec3(
@@ -133,26 +125,25 @@ const GRASS_VERTEX_SHADER = /* glsl */ `
       localPos.x * s + localPos.z * c
     );
 
-    // Rolling wind gusts across the lawn (stronger on tall uncut grass)
+    // Rolling wind gusts across the lawn
     float gust1 = sin(uTime * 1.9 + aOffset.x * 0.45 + aOffset.z * 0.32);
     float gust2 = cos(uTime * 3.1 + aOffset.x * 0.9 - aOffset.z * 0.75) * 0.4;
-    float windStrength = (gust1 + gust2) * (0.14 * (1.0 - cut * 0.88)) * (uv.y * uv.y);
+    float windStrength = (gust1 + gust2) * (0.15 * (1.0 - cut * 0.88)) * (uv.y * uv.y);
     rotPos.x += windStrength;
     rotPos.z += windStrength * 0.55;
 
     // Subtle bend away from the mower deck rim
     vec2 toBlade = aOffset.xz - uMowerPos;
     float dist = length(toBlade);
-    float push = smoothstep(1.45, 0.65, dist) * (1.0 - cut * 0.65) * uv.y;
+    float push = smoothstep(1.5, 0.65, dist) * (1.0 - cut * 0.65) * uv.y;
     if (dist > 0.001) {
       vec2 dir = toBlade / dist;
-      rotPos.xz += dir * push * 0.26;
+      rotPos.xz += dir * push * 0.28;
       rotPos.y -= push * 0.10;
     }
 
     vec3 worldPos = aOffset + rotPos;
 
-    // Approximate sun directional lighting & ambient occlusion
     float sunFacing = 0.68 + 0.32 * (c * 0.6 + s * 0.8);
     vShade = mix(0.46, 1.08, uv.y) * sunFacing;
 
@@ -214,17 +205,14 @@ const GROUND_FRAGMENT_SHADER = /* glsl */ `
   varying vec2 vUv;
 
   void main() {
-    // Flip V to match world Z (+Z toward camera)
     vec2 maskUv = vec2(vUv.x, 1.0 - vUv.y);
     vec4 mask = texture2D(uMowMask, maskUv);
-    vec3 texCol = texture2D(uGroundTex, vUv * vec2(5.0, 3.6)).rgb;
+    vec3 texCol = texture2D(uGroundTex, vUv * vec2(9.0, 7.5)).rgb;
 
     float cut = mask.r;
     float stripe = mask.g;
 
-    // Uncut soil/root shadow underneath tall grass
     vec3 uncutDay = texCol * vec3(0.62, 0.72, 0.56);
-    // Freshly mowed striped lawn turf
     vec3 stripeLight = texCol * vec3(1.28, 1.54, 0.94);
     vec3 stripeDark = texCol * vec3(0.76, 1.00, 0.66);
     vec3 cutDay = mix(stripeDark, stripeLight, stripe);
@@ -249,12 +237,12 @@ interface FlowerRecord {
 export function createGrassField(): GrassFieldSystem {
   const group = new THREE.Group();
 
-  // 1. Dynamic Mow Mask DataTexture (128x128 RGBA)
+  // 1. Dynamic Mow Mask DataTexture (160x160 RGBA)
   const maskData = new Uint8Array(MASK_SIZE * MASK_SIZE * 4);
   for (let i = 0; i < MASK_SIZE * MASK_SIZE; i++) {
-    maskData[i * 4 + 0] = 0; // R: cut (0 = tall, 255 = mowed)
-    maskData[i * 4 + 1] = 128; // G: stripe
-    maskData[i * 4 + 2] = 0; // B: fresh highlight
+    maskData[i * 4 + 0] = 0;
+    maskData[i * 4 + 1] = 128;
+    maskData[i * 4 + 2] = 0;
     maskData[i * 4 + 3] = 255;
   }
 
@@ -272,7 +260,10 @@ export function createGrassField(): GrassFieldSystem {
 
   const totalPixels = MASK_SIZE * MASK_SIZE;
   const pixelClearedFlags = new Uint8Array(totalPixels);
-  let clearedPixels = 0;
+  const pixelPlayableFlags = new Uint8Array(totalPixels);
+  pixelPlayableFlags.fill(1);
+  let playableTotalPixels = totalPixels;
+  let playableClearedPixels = 0;
 
   // 2. Ground plane beneath the grass with real-time striped turf shader
   const groundTex = createGroundTexture();
@@ -293,8 +284,8 @@ export function createGrassField(): GrassFieldSystem {
   groundMesh.receiveShadow = true;
   group.add(groundMesh);
 
-  // Subtle shadow-receiving overlay plane so mower & fence cast real soft shadows on the lawn!
-  const shadowMat = new THREE.ShadowMaterial({ opacity: 0.32 });
+  // Soft shadow-receiving overlay plane so mower casts crisp shadows on the grass
+  const shadowMat = new THREE.ShadowMaterial({ opacity: 0.34 });
   const shadowPlane = new THREE.Mesh(
     new THREE.PlaneGeometry(LAWN_WIDTH, LAWN_DEPTH),
     shadowMat,
@@ -304,7 +295,7 @@ export function createGrassField(): GrassFieldSystem {
   shadowPlane.receiveShadow = true;
   group.add(shadowPlane);
 
-  // 3. Instanced 3D Grass Blades (42,000 blades in 1 GPU draw call)
+  // 3. Instanced 3D Grass Blades (68,000 blades in 1 GPU draw call)
   const baseBladeGeom = createGrassBladeGeometry();
   const instancedGeom = new THREE.InstancedBufferGeometry();
   instancedGeom.index = baseBladeGeom.index;
@@ -318,7 +309,6 @@ export function createGrassField(): GrassFieldSystem {
   const leans = new Float32Array(BLADE_COUNT);
   const tints = new Float32Array(BLADE_COUNT);
 
-  // Deterministic-ish jittered grid distribution for lush even coverage with zero bald patches
   const cols = Math.round(Math.sqrt((BLADE_COUNT * LAWN_WIDTH) / LAWN_DEPTH));
   const rows = Math.ceil(BLADE_COUNT / cols);
   const cellW = LAWN_WIDTH / cols;
@@ -327,14 +317,20 @@ export function createGrassField(): GrassFieldSystem {
   for (let i = 0; i < BLADE_COUNT; i++) {
     const col = i % cols;
     const row = Math.floor(i / cols);
-    const x =
-      -HALF_LAWN_W + (col + 0.1 + Math.random() * 0.8) * cellW;
-    const z =
-      -HALF_LAWN_D + (row + 0.1 + Math.random() * 0.8) * cellD;
+    const x = -HALF_LAWN_W + (col + 0.1 + Math.random() * 0.8) * cellW;
+    const z = -HALF_LAWN_D + (row + 0.1 + Math.random() * 0.8) * cellD;
 
-    offsets[i * 3 + 0] = THREE.MathUtils.clamp(x, -HALF_LAWN_W + 0.04, HALF_LAWN_W - 0.04);
+    offsets[i * 3 + 0] = THREE.MathUtils.clamp(
+      x,
+      -HALF_LAWN_W + 0.04,
+      HALF_LAWN_W - 0.04,
+    );
     offsets[i * 3 + 1] = 0;
-    offsets[i * 3 + 2] = THREE.MathUtils.clamp(z, -HALF_LAWN_D + 0.04, HALF_LAWN_D - 0.04);
+    offsets[i * 3 + 2] = THREE.MathUtils.clamp(
+      z,
+      -HALF_LAWN_D + 0.04,
+      HALF_LAWN_D - 0.04,
+    );
 
     scales[i] = Math.random();
     angles[i] = Math.random() * Math.PI * 2;
@@ -381,7 +377,7 @@ export function createGrassField(): GrassFieldSystem {
   group.add(grassMesh);
 
   // 4. Instanced Wildflowers (daisies, buttercups, clover blooms)
-  const flowerGeom = new THREE.DodecahedronGeometry(0.068, 0);
+  const flowerGeom = new THREE.DodecahedronGeometry(0.072, 0);
   const flowerMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.55,
@@ -396,10 +392,10 @@ export function createGrassField(): GrassFieldSystem {
   flowerMesh.receiveShadow = false;
 
   const flowerPalette = [
-    new THREE.Color(0xfff9e6), // Daisy white
-    new THREE.Color(0xffd447), // Buttercup gold
-    new THREE.Color(0xffb25e), // Warm marigold
-    new THREE.Color(0xf6c9d8), // Clover pink
+    new THREE.Color(0xfff9e6),
+    new THREE.Color(0xffd447),
+    new THREE.Color(0xffb25e),
+    new THREE.Color(0xf6c9d8),
   ];
 
   const flowers: FlowerRecord[] = [];
@@ -414,7 +410,7 @@ export function createGrassField(): GrassFieldSystem {
       flowerPalette[Math.floor(Math.random() * flowerPalette.length)];
     flowers.push({ x, z, scale, rotY, color, cut: false });
 
-    dummy.position.set(x, 0.52 + scale * 0.14, z);
+    dummy.position.set(x, 0.56 + scale * 0.14, z);
     dummy.rotation.set(0.2, rotY, 0.1);
     dummy.scale.set(scale, scale * 0.65, scale);
     dummy.updateMatrix();
@@ -424,6 +420,45 @@ export function createGrassField(): GrassFieldSystem {
   flowerMesh.instanceMatrix.needsUpdate = true;
   if (flowerMesh.instanceColor) flowerMesh.instanceColor.needsUpdate = true;
   group.add(flowerMesh);
+
+  const projVec = new THREE.Vector3();
+
+  /**
+   * Computes which cells of the mow mask are actually visible inside the
+   * current viewport so clearing 100% of what's on screen completes the game.
+   */
+  function updateVisibleMask(camera: THREE.PerspectiveCamera) {
+    camera.updateMatrixWorld();
+    playableTotalPixels = 0;
+    playableClearedPixels = 0;
+
+    for (let py = 0; py < MASK_SIZE; py++) {
+      const worldZ = ((py + 0.5) / MASK_SIZE) * LAWN_DEPTH - HALF_LAWN_D;
+      for (let px = 0; px < MASK_SIZE; px++) {
+        const worldX = ((px + 0.5) / MASK_SIZE) * LAWN_WIDTH - HALF_LAWN_W;
+        projVec.set(worldX, 0, worldZ).project(camera);
+
+        const idx = py * MASK_SIZE + px;
+        const visible =
+          projVec.z >= -1 &&
+          projVec.z <= 1 &&
+          Math.abs(projVec.x) <= 0.96 &&
+          Math.abs(projVec.y) <= 0.96;
+
+        pixelPlayableFlags[idx] = visible ? 1 : 0;
+        if (visible) {
+          playableTotalPixels++;
+          if (pixelClearedFlags[idx] === 1) {
+            playableClearedPixels++;
+          }
+        }
+      }
+    }
+
+    if (playableTotalPixels === 0) {
+      playableTotalPixels = 1;
+    }
+  }
 
   function mowAt(
     worldX: number,
@@ -444,7 +479,6 @@ export function createGrassField(): GrassFieldSystem {
     const minY = Math.max(0, Math.floor(pyCenter - ry - 1));
     const maxY = Math.min(MASK_SIZE - 1, Math.ceil(pyCenter + ry + 1));
 
-    // Directional lawn stripe value based on travel direction
     const stripeVal = Math.round((0.5 + 0.5 * Math.cos(headingRad)) * 255);
     let newlyCutPixels = 0;
     let dirty = false;
@@ -472,11 +506,12 @@ export function createGrassField(): GrassFieldSystem {
 
           if (targetCut >= 180 && pixelClearedFlags[idx] === 0) {
             pixelClearedFlags[idx] = 1;
-            clearedPixels++;
             newlyCutPixels++;
+            if (pixelPlayableFlags[idx] === 1) {
+              playableClearedPixels++;
+            }
           }
         } else if (d2 < 0.72 && maskData[off + 1] !== stripeVal) {
-          // Re-striping already cut grass when driving back over it
           maskData[off + 1] = stripeVal;
           dirty = true;
         }
@@ -487,7 +522,6 @@ export function createGrassField(): GrassFieldSystem {
       mowMaskTex.needsUpdate = true;
     }
 
-    // Clip wildflowers inside the mower deck
     const clippedFlowers: Array<{ x: number; z: number; color: THREE.Color }> =
       [];
     const r2 = radius * radius;
@@ -525,7 +559,9 @@ export function createGrassField(): GrassFieldSystem {
       }
       if (targetVal >= 180 && pixelClearedFlags[i] === 0) {
         pixelClearedFlags[i] = 1;
-        clearedPixels++;
+        if (pixelPlayableFlags[i] === 1) {
+          playableClearedPixels++;
+        }
       }
     }
     mowMaskTex.needsUpdate = true;
@@ -547,7 +583,7 @@ export function createGrassField(): GrassFieldSystem {
   }
 
   function reset() {
-    clearedPixels = 0;
+    playableClearedPixels = 0;
     pixelClearedFlags.fill(0);
     for (let i = 0; i < totalPixels; i++) {
       maskData[i * 4 + 0] = 0;
@@ -560,7 +596,7 @@ export function createGrassField(): GrassFieldSystem {
     for (let i = 0; i < flowers.length; i++) {
       const f = flowers[i];
       f.cut = false;
-      dummy.position.set(f.x, 0.52 + f.scale * 0.14, f.z);
+      dummy.position.set(f.x, 0.56 + f.scale * 0.14, f.z);
       dummy.rotation.set(0.2, f.rotY, 0.1);
       dummy.scale.set(f.scale, f.scale * 0.65, f.scale);
       dummy.updateMatrix();
@@ -585,7 +621,7 @@ export function createGrassField(): GrassFieldSystem {
     grassMat.uniforms.uDarkMix.value = currentDarkMix;
 
     groundMat.uniforms.uDarkMix.value = currentDarkMix;
-    shadowMat.opacity = isDark ? 0.18 : 0.32;
+    shadowMat.opacity = isDark ? 0.2 : 0.34;
   }
 
   function dispose() {
@@ -604,9 +640,14 @@ export function createGrassField(): GrassFieldSystem {
 
   return {
     group,
+    updateVisibleMask,
     mowAt,
-    getCoverage: () => clearedPixels / totalPixels,
-    getBladesCut: () => Math.round((clearedPixels / totalPixels) * BLADE_COUNT),
+    getCoverage: () => playableClearedPixels / playableTotalPixels,
+    getBladesCut: () =>
+      Math.round(
+        (playableClearedPixels / playableTotalPixels) *
+          Math.round(BLADE_COUNT * (playableTotalPixels / totalPixels)),
+      ),
     sweepAll,
     reset,
     update,

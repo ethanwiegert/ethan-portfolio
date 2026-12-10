@@ -17,9 +17,13 @@ export interface GyroState {
   tiltY: number; // -1..1
 }
 
-export const LAWN_WIDTH = 14;
-export const LAWN_DEPTH = 10;
+/**
+ * Oversized world grass expanse so the lawn naturally fills 100% of any
+ * viewport (ultrawide desktop through tall portrait mobile) edge-to-edge.
+ */
+export const LAWN_WIDTH = 28;
+export const LAWN_DEPTH = 24;
 export const HALF_LAWN_W = LAWN_WIDTH / 2;
 export const HALF_LAWN_D = LAWN_DEPTH / 2;
-export const MOW_CUT_RADIUS = 1.15;
-export const CLEAR_THRESHOLD = 0.94;
+export const MOW_CUT_RADIUS = 1.2;
+export const CLEAR_THRESHOLD = 0.93;

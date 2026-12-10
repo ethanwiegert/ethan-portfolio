@@ -10,8 +10,6 @@ import {
   CLEAR_THRESHOLD,
   HALF_LAWN_D,
   HALF_LAWN_W,
-  LAWN_DEPTH,
-  LAWN_WIDTH,
   MOW_CUT_RADIUS,
   type GamePhase,
   type MowStats,
@@ -49,7 +47,6 @@ export function LawnCanvas({
 }: LawnCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Keep latest props in refs so the Three.js loop never tears down on state updates
   const isDarkRef = useRef(isDark);
   const phaseRef = useRef(phase);
   const callbacksRef = useRef({
@@ -99,7 +96,7 @@ export function LawnCanvas({
     const scene = new THREE.Scene();
 
     const camera = new THREE.PerspectiveCamera(
-      42,
+      40,
       container.clientWidth / Math.max(1, container.clientHeight),
       0.1,
       120,
@@ -122,7 +119,6 @@ export function LawnCanvas({
     renderer.domElement.style.touchAction = "none";
     container.appendChild(renderer.domElement);
 
-    // Build 3D world modules
     const environment = createGardenEnvironment(scene);
     scene.add(environment.group);
 
@@ -135,45 +131,90 @@ export function LawnCanvas({
     const mower = createMowerModel();
     scene.add(mower.group);
 
-    // Camera framing calculation so the full yard fits nicely on desktop & portrait mobile
+    // Raycasting helpers for viewport bounds & pointer picking
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const hitPoint = new THREE.Vector3();
+
+    // Visible playable ground bounds (updated on mount & resize)
+    let visibleMinZ = -5;
+    let visibleMaxZ = 5;
+    let visibleHalfWTop = 7;
+    let visibleHalfWBottom = 5.5;
+
     const baseCamPos = new THREE.Vector3();
-    const baseLookAt = new THREE.Vector3(0, 0, 0.25);
+    const baseLookAt = new THREE.Vector3(0, 0, 0);
+
+    function projectNdcToGround(nx: number, ny: number, out: THREE.Vector3) {
+      pointerNdc.set(nx, ny);
+      raycaster.setFromCamera(pointerNdc, camera);
+      return raycaster.ray.intersectPlane(groundPlane, out);
+    }
 
     function computeCameraFraming() {
       const w = container?.clientWidth ?? window.innerWidth;
       const h = Math.max(1, container?.clientHeight ?? window.innerHeight);
       const aspect = w / h;
       camera.aspect = aspect;
-      camera.fov = aspect < 0.85 ? 50 : 42;
+      camera.fov = 40;
       camera.updateProjectionMatrix();
 
-      const vFovRad = THREE.MathUtils.degToRad(camera.fov);
-      const hFovRad = 2 * Math.atan(Math.tan(vFovRad / 2) * aspect);
-
-      const targetW = LAWN_WIDTH + 3.0;
-      const targetD = LAWN_DEPTH + 3.4;
-
-      const distForH = (targetD * 0.52) / Math.tan(vFovRad / 2);
-      const distForW = (targetW * 0.56) / Math.tan(hFovRad / 2);
-      const dist = Math.max(distForH, distForW, 13.5);
-
-      const elevation = aspect < 0.85 ? 0.96 : 0.78; // Higher angle on portrait mobile
+      // Immersive elevated 3D angle where the lush lawn fills 100% of the viewport
+      // Slightly closer on tall portrait phones so mower & grass stay chunky & responsive
+      const dist = aspect < 0.85 ? 12.8 : 13.4;
+      const elevation = aspect < 0.85 ? 1.18 : 1.12;
       baseCamPos.set(
         0,
         Math.sin(elevation) * dist,
-        Math.cos(elevation) * dist + 0.8,
+        Math.cos(elevation) * dist,
       );
-      baseLookAt.set(0, 0, 0.25);
+      baseLookAt.set(0, 0, 0);
+      camera.position.copy(baseCamPos);
+      camera.lookAt(baseLookAt);
+      camera.updateMatrixWorld();
+
+      // Raycast the 4 viewport corners onto y=0 to get exact on-screen playable bounds
+      const topRight = new THREE.Vector3();
+      const bottomRight = new THREE.Vector3();
+      if (
+        projectNdcToGround(0.95, 0.94, topRight) &&
+        projectNdcToGround(0.95, -0.92, bottomRight)
+      ) {
+        visibleMinZ = Math.max(-HALF_LAWN_D + 0.6, topRight.z);
+        visibleMaxZ = Math.min(HALF_LAWN_D - 0.6, bottomRight.z);
+        visibleHalfWTop = Math.min(HALF_LAWN_W - 0.6, Math.abs(topRight.x));
+        visibleHalfWBottom = Math.min(
+          HALF_LAWN_W - 0.6,
+          Math.abs(bottomRight.x),
+        );
+      }
+
+      grassField.updateVisibleMask(camera);
+    }
+
+    /** Clamps a world (x, z) position inside the visible on-screen trapezoid */
+    function clampToVisibleLawn(x: number, z: number) {
+      const cz = THREE.MathUtils.clamp(z, visibleMinZ, visibleMaxZ);
+      const t =
+        visibleMaxZ > visibleMinZ
+          ? (cz - visibleMinZ) / (visibleMaxZ - visibleMinZ)
+          : 0.5;
+      const halfW = THREE.MathUtils.lerp(
+        visibleHalfWTop,
+        visibleHalfWBottom,
+        t,
+      );
+      const cx = THREE.MathUtils.clamp(x, -halfW, halfW);
+      return { x: cx, z: cz };
     }
 
     computeCameraFraming();
-    camera.position.copy(baseCamPos);
-    camera.lookAt(baseLookAt);
 
     // Mower simulation state
-    const mowerPos = new THREE.Vector3(0, 0, HALF_LAWN_D - 1.35);
+    const mowerPos = new THREE.Vector3(0, 0, visibleMaxZ * 0.65);
     const mowerVel = new THREE.Vector3(0, 0, 0);
-    let mowerHeading = Math.PI; // Facing -Z (into the lawn)
+    let mowerHeading = Math.PI;
     let startTime = 0;
     let hasMoved = false;
     let celebratingTimer = 0;
@@ -183,7 +224,8 @@ export function LawnCanvas({
 
     function resetSimulation() {
       grassField.reset();
-      mowerPos.set(0, 0, HALF_LAWN_D - 1.35);
+      grassField.updateVisibleMask(camera);
+      mowerPos.set(0, 0, visibleMaxZ * 0.65);
       mowerVel.set(0, 0, 0);
       mowerHeading = Math.PI;
       mower.group.position.copy(mowerPos);
@@ -193,8 +235,12 @@ export function LawnCanvas({
       celebratingTimer = 0;
       clearedNotified = false;
       lastReportedProgress = -1;
-      // Mow the initial spot under the mower so it sits cleanly on cut turf
-      grassField.mowAt(mowerPos.x, mowerPos.z, mowerHeading, MOW_CUT_RADIUS * 0.85);
+      grassField.mowAt(
+        mowerPos.x,
+        mowerPos.z,
+        mowerHeading,
+        MOW_CUT_RADIUS * 0.85,
+      );
       callbacksRef.current.onProgress({
         progress: grassField.getCoverage(),
         elapsedSeconds: 0,
@@ -205,29 +251,12 @@ export function LawnCanvas({
     resetFnRef.current = resetSimulation;
     resetSimulation();
 
-    // Pointer raycasting onto the y = 0 lawn plane
-    const raycaster = new THREE.Raycaster();
-    const pointerNdc = new THREE.Vector2();
-    const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-    const hitPoint = new THREE.Vector3();
-
     function projectPointer(clientX: number, clientY: number) {
       const rect = renderer.domElement.getBoundingClientRect();
-      pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-      pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(pointerNdc, camera);
-      if (raycaster.ray.intersectPlane(groundPlane, hitPoint)) {
-        const clampedX = THREE.MathUtils.clamp(
-          hitPoint.x,
-          -HALF_LAWN_W + 0.35,
-          HALF_LAWN_W - 0.35,
-        );
-        const clampedZ = THREE.MathUtils.clamp(
-          hitPoint.z,
-          -HALF_LAWN_D + 0.35,
-          HALF_LAWN_D - 0.35,
-        );
-        return { x: clampedX, z: clampedZ };
+      const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+      const ny = -((clientY - rect.top) / rect.height) * 2 + 1;
+      if (projectNdcToGround(nx, ny, hitPoint)) {
+        return clampToVisibleLawn(hitPoint.x, hitPoint.z);
       }
       return null;
     }
@@ -239,7 +268,7 @@ export function LawnCanvas({
       if (pt) {
         callbacksRef.current.onPointerTarget(pt.x, pt.z, true);
         ringPulse = 1.0;
-        environment.targetRing.position.set(pt.x, 0.08, pt.z);
+        environment.targetRing.position.set(pt.x, 0.09, pt.z);
       }
     };
 
@@ -249,7 +278,7 @@ export function LawnCanvas({
       const pt = projectPointer(e.clientX, e.clientY);
       if (pt) {
         callbacksRef.current.onPointerTarget(pt.x, pt.z, true);
-        environment.targetRing.position.set(pt.x, 0.08, pt.z);
+        environment.targetRing.position.set(pt.x, 0.09, pt.z);
         ringPulse = 0.7;
       }
     };
@@ -270,10 +299,12 @@ export function LawnCanvas({
       if (!container) return;
       renderer.setSize(container.clientWidth, container.clientHeight);
       computeCameraFraming();
+      const clamped = clampToVisibleLawn(mowerPos.x, mowerPos.z);
+      mowerPos.x = clamped.x;
+      mowerPos.z = clamped.z;
     };
     window.addEventListener("resize", onResize);
 
-    // Reusable vectors for animation loop
     const desiredVel = new THREE.Vector3();
     const dischargeWorld = new THREE.Vector3();
     const rightDir = new THREE.Vector3();
@@ -294,7 +325,7 @@ export function LawnCanvas({
       const dark = isDarkRef.current;
       const currentPhase = phaseRef.current;
 
-      const maxSpeed = 7.4;
+      const maxSpeed = 7.6;
       let turnRate = 0;
 
       if (currentPhase === "playing") {
@@ -321,7 +352,6 @@ export function LawnCanvas({
           }
         }
 
-        // Smooth acceleration & friction
         const accel = desiredVel.lengthSq() > 0.01 ? 11.5 : 8.5;
         mowerVel.lerp(desiredVel, Math.min(1, dt * accel));
 
@@ -338,18 +368,13 @@ export function LawnCanvas({
           mowerHeading += step;
           turnRate = step / Math.max(dt, 0.001);
 
-          mowerPos.x += mowerVel.x * dt;
-          mowerPos.z += mowerVel.z * dt;
+          const clamped = clampToVisibleLawn(
+            mowerPos.x + mowerVel.x * dt,
+            mowerPos.z + mowerVel.z * dt,
+          );
+          mowerPos.x = clamped.x;
+          mowerPos.z = clamped.z;
 
-          // Keep mower neatly inside the stone curb
-          const minX = -HALF_LAWN_W + 0.55;
-          const maxX = HALF_LAWN_W - 0.55;
-          const minZ = -HALF_LAWN_D + 0.55;
-          const maxZ = HALF_LAWN_D - 0.55;
-          mowerPos.x = THREE.MathUtils.clamp(mowerPos.x, minX, maxX);
-          mowerPos.z = THREE.MathUtils.clamp(mowerPos.z, minZ, maxZ);
-
-          // Cut the grass under the deck!
           const hit = grassField.mowAt(
             mowerPos.x,
             mowerPos.z,
@@ -363,7 +388,10 @@ export function LawnCanvas({
               .applyAxisAngle(THREE.Object3D.DEFAULT_UP, mowerHeading)
               .add(mowerPos);
             rightDir.set(Math.cos(mowerHeading), 0, -Math.sin(mowerHeading));
-            const emitCount = Math.min(16, Math.max(2, Math.round(hit.newlyCutPixels * 0.45)));
+            const emitCount = Math.min(
+              16,
+              Math.max(2, Math.round(hit.newlyCutPixels * 0.45)),
+            );
             particles.emitClippings(dischargeWorld, rightDir, emitCount);
           }
 
@@ -405,12 +433,10 @@ export function LawnCanvas({
         }
       }
 
-      // Update mower rig
       mower.group.position.copy(mowerPos);
       mower.group.rotation.y = mowerHeading;
       mower.update(dt, mowerVel.length(), turnRate, dark, elapsed);
 
-      // Target click ring pulse fade
       const ringMat = environment.targetRing.material as THREE.MeshBasicMaterial;
       if (ringPulse > 0.01 && currentPhase === "playing") {
         ringPulse = Math.max(0, ringPulse - dt * 1.8);
@@ -421,31 +447,18 @@ export function LawnCanvas({
         ringMat.opacity = 0;
       }
 
-      // Subtle dynamic camera follow + celebratory lift
+      // Keep camera locked cleanly over the full-screen grass expanse with subtle celebration drift
       if (currentPhase === "celebrating" || currentPhase === "cleared") {
-        const orbit = Math.sin(elapsed * 0.35) * 1.4;
-        camTargetPos.set(
-          baseCamPos.x + orbit,
-          baseCamPos.y + 1.4,
-          baseCamPos.z + 1.1,
-        );
+        const orbit = Math.sin(elapsed * 0.35) * 0.6;
+        camTargetPos.set(baseCamPos.x + orbit, baseCamPos.y + 0.8, baseCamPos.z + 0.5);
         camLookTarget.set(0, 0, 0);
       } else {
-        camTargetPos.set(
-          baseCamPos.x + mowerPos.x * 0.14,
-          baseCamPos.y,
-          baseCamPos.z + mowerPos.z * 0.1,
-        );
-        camLookTarget.set(
-          baseLookAt.x + mowerPos.x * 0.12,
-          baseLookAt.y,
-          baseLookAt.z + mowerPos.z * 0.08,
-        );
+        camTargetPos.copy(baseCamPos);
+        camLookTarget.copy(baseLookAt);
       }
-      camera.position.lerp(camTargetPos, Math.min(1, dt * 3.5));
+      camera.position.lerp(camTargetPos, Math.min(1, dt * 4));
       camera.lookAt(camLookTarget);
 
-      // Update shaders, lighting, and particles
       grassField.update(elapsed, mowerPos.x, mowerPos.z, dark);
       environment.update(elapsed, dark);
       particles.update(dt, elapsed, dark);
