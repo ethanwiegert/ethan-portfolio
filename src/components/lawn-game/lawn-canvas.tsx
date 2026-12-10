@@ -345,6 +345,18 @@ export function LawnCanvas({
 
         if (inp.keyX !== 0 || inp.keyZ !== 0) {
           desiredVel.set(inp.keyX * maxSpeed, 0, inp.keyZ * maxSpeed);
+        } else if (inp.pointerDown && inp.pointerTarget) {
+          const dx = inp.pointerTarget.x - mowerPos.x;
+          const dz = inp.pointerTarget.z - mowerPos.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist > 0.16) {
+            const speedScale = Math.min(1, dist / 1.1);
+            desiredVel.set(
+              (dx / dist) * maxSpeed * speedScale,
+              0,
+              (dz / dist) * maxSpeed * speedScale,
+            );
+          }
         } else if (Math.abs(inp.gyroX) > 0.04 || Math.abs(inp.gyroZ) > 0.04) {
           desiredVel.set(inp.gyroX * maxSpeed, 0, inp.gyroZ * maxSpeed);
         } else if (inp.pointerTarget) {
@@ -358,7 +370,7 @@ export function LawnCanvas({
               0,
               (dz / dist) * maxSpeed * speedScale,
             );
-          } else if (!inp.pointerDown) {
+          } else {
             inp.pointerTarget = null;
           }
         }

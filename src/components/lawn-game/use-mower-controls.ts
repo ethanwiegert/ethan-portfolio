@@ -212,7 +212,10 @@ export function useMowerControls(enabled: boolean) {
     inputRef.current.gyroX = tx;
     inputRef.current.gyroZ = tz;
 
-    if (Math.abs(tx) > 0.05 || Math.abs(tz) > 0.05) {
+    if (
+      !inputRef.current.pointerDown &&
+      (Math.abs(tx) > 0.05 || Math.abs(tz) > 0.05)
+    ) {
       inputRef.current.pointerTarget = null;
       inputRef.current.mode = "gyro";
     }
